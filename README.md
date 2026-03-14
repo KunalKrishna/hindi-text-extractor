@@ -12,16 +12,16 @@ A Python-based desktop application to extract Devnagari (Hindi) text from PDF fi
 
 ## Prerequisites
 1. **Python 3.8+** installed on your system.
-2. **Tesseract-OCR** engine installed on your Windows machine with the **Devanagari** (`hin`) language data.
+2. **Tesseract-OCR** engine installed on your Windows machine with the **Devanagari** (`hin`) and **Sanskrit** (`san`) language data.
 
 ## Installation Instructions
 See : https://tesseract-ocr.github.io/tessdoc/Installation.html
 
 ### 1. Install Tesseract OCR (Windows)
-Tesseract OCR is required to read text from scanned images.
+Tesseract OCR is required to read text from scanned images using the default OCR Strategy.
 1. Download the Windows installer for Tesseract from here: [UB-Mannheim Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) (e.g., `tesseract-ocr-w64-setup-5.5.0...exe`).
 2. Run the installer. 
-3. **CRITICAL STEP**: During installation, when prompted to select components, expand the **Additional language data (download)** section and check **Hindi** or **Devanagari** (`hin`).
+3. **CRITICAL STEP**: During installation, when prompted to select components, expand the **Additional language data (download)** section and check both **Hindi/Devanagari** (`hin`) and **Sanskrit** (`san`).
 4. Keep the default installation path (e.g., `C:\Program Files\Tesseract-OCR`). The application looks for it there. If you install it elsewhere, you may need to add its folder to your system PATH via Advanced System Settings.
 
 ### 2. Install Python Dependencies

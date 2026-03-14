@@ -3,6 +3,7 @@ import os
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from abc import ABC, abstractmethod
 
 try:
     import fitz  # PyMuPDF
@@ -11,9 +12,7 @@ try:
     from docx import Document
     from docx.shared import Pt
 except ImportError as e:
-    # We delay the exit to allow the UI to show an error or we just handle it if someone runs it from terminal
     print(f"Missing Dependencies. Please install required packages using requirements.txt\nError: {e}")
-    # Don't exit immediately so the UI can still show the error if we want, but basically it will fail to run
     pass
 
 # Common paths for Tesseract on Windows
@@ -33,16 +32,111 @@ def find_tesseract():
 try:
     pytesseract.pytesseract.tesseract_cmd = find_tesseract()
 except NameError:
-    pass # In case pytesseract wasn't imported properly
+    pass
+
+# ==========================================
+# OCR Strategy Pattern Implementation
+# ==========================================
+
+class OCRStrategy(ABC):
+    """Abstract base class for OCR extraction strategies."""
+    @abstractmethod
+    def extract_text(self, img: 'Image.Image', lang_hint: str) -> str:
+        pass
+
+class TesseractOCRStrategy(OCRStrategy):
+    """Concrete strategy for Tesseract OCR."""
+    def extract_text(self, img: 'Image.Image', lang_hint: str = 'san+hin+eng') -> str:
+        try:
+            return pytesseract.image_to_string(img, lang=lang_hint)
+        except pytesseract.TesseractNotFoundError:
+            return ("[OCR Failed: Tesseract executable not found. "
+                    "Please install Tesseract-OCR and ensure it is in your PATH.]\n")
+        except Exception as e:
+            return f"[Tesseract OCR Error: {str(e)}]\n"
+
+class PaddleOCRStrategy(OCRStrategy):
+    """Concrete strategy for PaddleOCR."""
+    def __init__(self):
+        self.ocr = None
+        try:
+            from paddleocr import PaddleOCR
+            import logging
+            # Suppress debug logs from paddleocr
+            logging.getLogger('ppocr').setLevel(logging.ERROR)
+            # PaddleOCR supports 'sa' for Sanskrit but 'hi' often covers Devanagari 
+            # We use 'hi' as Devanagari covers both Hindi and Sanskrit
+            self.ocr = PaddleOCR(use_textline_orientation=True, lang='hi')
+        except ImportError:
+            pass
+
+    def extract_text(self, img: 'Image.Image', lang_hint: str = 'hi') -> str:
+        if not self.ocr:
+            return "[OCR Failed: PaddleOCR is not installed. Run 'pip install paddleocr paddlepaddle']\n"
+        try:
+            import numpy as np
+            img_np = np.array(img)
+            result = self.ocr.ocr(img_np, cls=True)
+            texts = []
+            if result and result[0]:
+                for line in result[0]:
+                    if line and len(line) > 1 and len(line[1]) > 0:
+                        texts.append(line[1][0])
+            return "\n".join(texts)
+        except Exception as e:
+            return f"[PaddleOCR Error: {str(e)}]\n"
+
+class EasyOCRStrategy(OCRStrategy):
+    """Concrete strategy for EasyOCR."""
+    def __init__(self):
+        self.reader = None
+        try:
+            import easyocr
+            self.reader = easyocr.Reader(['hi', 'en'])
+        except ImportError:
+            pass
+
+    def extract_text(self, img: 'Image.Image', lang_hint: str = None) -> str:
+        if not self.reader:
+            return "[OCR Failed: EasyOCR is not installed. Run 'pip install easyocr']\n"
+        try:
+            import numpy as np
+            img_np = np.array(img)
+            result = self.reader.readtext(img_np, detail=0)
+            return "\n".join(result)
+        except Exception as e:
+            return f"[EasyOCR Error: {str(e)}]\n"
+
+class AmazonTextractStrategy(OCRStrategy):
+    """Placeholder strategy for Amazon Textract."""
+    def extract_text(self, img: 'Image.Image', lang_hint: str = None) -> str:
+        return "[OCR Strategy Pending: Amazon Textract support is planned for a future release.]\n"
+
+class OCRContext:
+    """Context wrapper that uses an OCRStrategy."""
+    def __init__(self, strategy: OCRStrategy):
+        self._strategy = strategy
+        
+    def set_strategy(self, strategy: OCRStrategy):
+        self._strategy = strategy
+        
+    def execute_ocr(self, img: 'Image.Image', lang_hint: str = 'san+hin+eng') -> str:
+        return self._strategy.extract_text(img, lang_hint)
+
+# ==========================================
+# Application GUI
+# ==========================================
 
 class PDFExtractorApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Devnagari PDF Text Extractor")
-        self.root.geometry("650x450")
+        self.root.geometry("680x600")
         self.root.resizable(False, False)
         
         self.input_pdf = tk.StringVar()
+        self.extraction_mode = tk.StringVar(value="ocr")
+        self.ocr_engine = tk.StringVar(value="tesseract")
         self.output_format = tk.StringVar(value="docx")
         self.output_dir = tk.StringVar()
         
@@ -69,7 +163,7 @@ class PDFExtractorApp:
             missing.append("Pillow")
             
         if missing:
-            msg = "The following dependencies are missing:\n" + "\n".join(missing)
+            msg = "The following core dependencies are missing:\n" + "\n".join(missing)
             msg += "\n\nPlease run: pip install -r requirements.txt"
             messagebox.showerror("Missing Dependencies", msg)
             self.root.destroy()
@@ -81,36 +175,64 @@ class PDFExtractorApp:
 
         # Title
         title_label = ttk.Label(main_frame, text="Devnagari PDF Text Extractor", font=("Helvetica", 16, "bold"))
-        title_label.grid(row=0, column=0, columnspan=3, pady=(0, 20))
+        title_label.grid(row=0, column=0, columnspan=3, pady=(0, 15))
 
         # Input PDF
-        ttk.Label(main_frame, text="Input PDF:").grid(row=1, column=0, sticky=tk.W, pady=10)
-        ttk.Entry(main_frame, textvariable=self.input_pdf, width=55).grid(row=1, column=1, padx=10, pady=10)
-        ttk.Button(main_frame, text="Browse", command=self.browse_input).grid(row=1, column=2, pady=10)
+        ttk.Label(main_frame, text="Input PDF:").grid(row=1, column=0, sticky=tk.W, pady=5)
+        ttk.Entry(main_frame, textvariable=self.input_pdf, width=55).grid(row=1, column=1, padx=10, pady=5)
+        ttk.Button(main_frame, text="Browse", command=self.browse_input).grid(row=1, column=2, pady=5)
+
+        # Extraction Mode
+        ttk.Label(main_frame, text="Extraction Mode:").grid(row=2, column=0, sticky=tk.W, pady=5)
+        mode_frame = ttk.Frame(main_frame)
+        mode_frame.grid(row=2, column=1, columnspan=2, sticky=tk.W, pady=5)
+        ttk.Radiobutton(mode_frame, text="OCR Extraction (Default)", variable=self.extraction_mode, value="ocr").pack(side=tk.TOP, anchor=tk.W, pady=2)
+        ttk.Radiobutton(mode_frame, text="PyMuPDF Direct Extraction", variable=self.extraction_mode, value="direct").pack(side=tk.TOP, anchor=tk.W, pady=2)
+        ttk.Radiobutton(mode_frame, text="Direct Text Extraction & OCR as Fallback", variable=self.extraction_mode, value="fallback").pack(side=tk.TOP, anchor=tk.W, pady=2)
+
+        # OCR Engine
+        ttk.Label(main_frame, text="OCR Engine:").grid(row=3, column=0, sticky=tk.W, pady=5)
+        engine_frame = ttk.Frame(main_frame)
+        engine_frame.grid(row=3, column=1, columnspan=2, sticky=tk.W, pady=5)
+        
+        engines = [
+            ("Tesseract OCR", "tesseract"),
+            ("PaddleOCR", "paddle"),
+            ("EasyOCR", "easyocr"),
+            ("Amazon Textract (Future)", "textract")
+        ]
+        
+        self.engine_combo = ttk.Combobox(engine_frame, textvariable=self.ocr_engine, state="readonly", width=35)
+        self.engine_combo['values'] = [name for name, val in engines]
+        # Set mapping dictionary to convert display name to value
+        self.engine_mapping = {name: val for name, val in engines}
+        # default to Tesseract
+        self.engine_combo.set(engines[0][0])
+        self.engine_combo.pack(side=tk.LEFT, anchor=tk.W)
 
         # Output Format
-        ttk.Label(main_frame, text="Output Format:").grid(row=2, column=0, sticky=tk.W, pady=10)
+        ttk.Label(main_frame, text="Output Format:").grid(row=4, column=0, sticky=tk.W, pady=10)
         format_frame = ttk.Frame(main_frame)
-        format_frame.grid(row=2, column=1, sticky=tk.W, pady=10)
+        format_frame.grid(row=4, column=1, sticky=tk.W, pady=10)
         ttk.Radiobutton(format_frame, text="Word Document (.docx)", variable=self.output_format, value="docx").pack(side=tk.LEFT, padx=(0, 20))
         ttk.Radiobutton(format_frame, text="Text File (.txt)", variable=self.output_format, value="txt").pack(side=tk.LEFT)
 
         # Output Directory
-        ttk.Label(main_frame, text="Output Folder:").grid(row=3, column=0, sticky=tk.W, pady=10)
-        ttk.Entry(main_frame, textvariable=self.output_dir, width=55).grid(row=3, column=1, padx=10, pady=10)
-        ttk.Button(main_frame, text="Browse", command=self.browse_output).grid(row=3, column=2, pady=10)
+        ttk.Label(main_frame, text="Output Folder:").grid(row=5, column=0, sticky=tk.W, pady=10)
+        ttk.Entry(main_frame, textvariable=self.output_dir, width=55).grid(row=5, column=1, padx=10, pady=10)
+        ttk.Button(main_frame, text="Browse", command=self.browse_output).grid(row=5, column=2, pady=10)
 
         # Action Button
         self.extract_btn = ttk.Button(main_frame, text="Extract Text", command=self.start_extraction)
-        self.extract_btn.grid(row=4, column=0, columnspan=3, pady=30, ipadx=20, ipady=5)
+        self.extract_btn.grid(row=6, column=0, columnspan=3, pady=20, ipadx=20, ipady=5)
 
         # Progress
         self.progress_var = tk.DoubleVar()
         self.progress_bar = ttk.Progressbar(main_frame, variable=self.progress_var, maximum=100)
-        self.progress_bar.grid(row=5, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
+        self.progress_bar.grid(row=7, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=10)
         
         self.status_var = tk.StringVar(value="Ready to extract. Waiting for input.")
-        ttk.Label(main_frame, textvariable=self.status_var, wraplength=600).grid(row=6, column=0, columnspan=3, sticky=tk.W)
+        ttk.Label(main_frame, textvariable=self.status_var, wraplength=640).grid(row=8, column=0, columnspan=3, sticky=tk.W)
 
     def browse_input(self):
         filename = filedialog.askopenfilename(
@@ -128,6 +250,10 @@ class PDFExtractorApp:
         if dirname:
             self.output_dir.set(dirname)
 
+    def get_selected_ocr_engine_code(self):
+        display_name = self.engine_combo.get()
+        return self.engine_mapping.get(display_name, "tesseract")
+
     def start_extraction(self):
         pdf_path = self.input_pdf.get()
         out_dir = self.output_dir.get()
@@ -141,15 +267,30 @@ class PDFExtractorApp:
 
         self.extract_btn.state(['disabled'])
         self.progress_var.set(0)
-        self.status_var.set("Starting extraction process...")
+        self.status_var.set("Initializing engines, please wait...")
         
         # Run in separate thread to keep UI responsive
-        threading.Thread(target=self.extract_process, args=(pdf_path, out_dir, self.output_format.get()), daemon=True).start()
+        engine_code = self.get_selected_ocr_engine_code()
+        threading.Thread(target=self.extract_process, args=(pdf_path, out_dir, self.output_format.get(), self.extraction_mode.get(), engine_code), daemon=True).start()
 
-    def extract_process(self, pdf_path, out_dir, fmt):
+    def get_ocr_strategy(self, engine_code: str) -> OCRStrategy:
+        if engine_code == "paddle":
+            return PaddleOCRStrategy()
+        elif engine_code == "easyocr":
+            return EasyOCRStrategy()
+        elif engine_code == "textract":
+            return AmazonTextractStrategy()
+        else:
+            return TesseractOCRStrategy()
+
+    def extract_process(self, pdf_path, out_dir, fmt, mode, engine_code):
         try:
             base_name = os.path.basename(pdf_path)
             name_without_ext = os.path.splitext(base_name)[0]
+            
+            # Setup the OCR context strategy
+            ocr_strategy = self.get_ocr_strategy(engine_code)
+            ocr_context = OCRContext(ocr_strategy)
             
             doc = fitz.open(pdf_path)
             total_pages = len(doc)
@@ -158,27 +299,26 @@ class PDFExtractorApp:
             
             for i, page in enumerate(doc):
                 self.root.after(0, self.status_var.set, f"Processing page {i+1} of {total_pages}...")
+                text = ""
                 
-                # 1. Try extracting unicode text natively
-                text = page.get_text("text").strip()
-                
-                # 2. If it yields little or no text, it might be an image/scanned page
-                if len(text) < 50:
-                    self.root.after(0, self.status_var.set, f"Page {i+1} appears to be an image. Running OCR (Devnagari)...")
-                    
-                    # Render page as an image
+                if mode == "direct":
+                    text = page.get_text("text").strip()
+                elif mode == "ocr":
+                    self.root.after(0, self.status_var.set, f"Page {i+1}: Running OCR ({engine_code})...")
                     pix = page.get_pixmap(dpi=300)
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                    text = ocr_context.execute_ocr(img, lang_hint='san+hin+eng')
+                elif mode == "fallback":
+                    # 1. Try extracting unicode text natively
+                    text = page.get_text("text").strip()
                     
-                    try:
-                        # Use 'hin' for Hindi/Devnagari (and 'eng' optionally for english fragments)
-                        # We use 'hin+eng' to get a mix if necessary
-                        text = pytesseract.image_to_string(img, lang='hin+eng')
-                    except pytesseract.TesseractNotFoundError:
-                        text = (f"[OCR Failed on Page {i+1}: Tesseract executable not found. "
-                                "Please install Tesseract-OCR and ensure it is in your PATH.]\n")
-                    except Exception as e:
-                        text = f"[OCR Error on Page {i+1}: {str(e)}]\n"
+                    # 2. If it yields little or no text, fallback to OCR
+                    if len(text) < 50:
+                        self.root.after(0, self.status_var.set, f"Page {i+1} empty/image. Running OCR fallback ({engine_code})...")
+                        # Render page as an image
+                        pix = page.get_pixmap(dpi=300)
+                        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                        text = ocr_context.execute_ocr(img, lang_hint='san+hin+eng')
                 
                 extracted_pages.append(text.strip())
                 

@@ -2,3 +2,10 @@ PyMuPDF>=1.22.0
 pytesseract>=0.3.10
 python-docx>=0.8.11
 Pillow>=9.0.0
+#paddleocr>=2.7.0.3
+#paddlepaddle>=2.6.0
+#easyocr>=1.7.1
+
+paddlepaddle
+paddleocr
+easyocr
